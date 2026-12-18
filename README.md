@@ -87,7 +87,7 @@ processes and two HTTP services (`FakeRemo` and `FakeHue`). It exercises MQTT
 commands, device state changes, Unicode appliance names and API error reporting
 without real devices, cloud credentials or an AWS account.
 
-Install Mosquitto (for example, `sudo apt install mosquitto` on Debian), then run:
+Install Mosquitto 2 or newer (for example, `sudo apt install mosquitto` on Debian), then run:
 
 ```sh
 python -m pip install .

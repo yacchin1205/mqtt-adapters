@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -28,14 +29,16 @@ class AdapterE2ETests(unittest.TestCase):
         self.messages = queue.Queue()
         broker_executable = shutil.which('mosquitto') or shutil.which('mosquitto', path='/usr/sbin')
         if not broker_executable:
-            self.fail('Install mosquitto to run the E2E suite')
+            self.fail('Install Mosquitto 2 or newer to run the E2E suite')
+        help_output = subprocess.run([broker_executable, '-h'], capture_output=True, text=True)
+        version = re.search(r'mosquitto version (\d+)', help_output.stdout + help_output.stderr)
+        self.assertTrue(version and int(version.group(1)) >= 2, 'Mosquitto 2 or newer is required')
         with socket.socket() as sock:
             sock.bind(('127.0.0.1', 0))
             self.port = sock.getsockname()[1]
-        config = self.directory / 'mosquitto.conf'
-        config.write_text(f'listener {self.port} 127.0.0.1\nallow_anonymous true\n'
-                          'persistence false\nlog_type all\n')
-        self.broker, self.broker_log = self.start_process('broker', [broker_executable, '-c', str(config)])
+        # Mosquitto 2+ command-line listeners use anonymous loopback-only mode.
+        self.broker, self.broker_log = self.start_process(
+            'broker', [broker_executable, '-p', str(self.port), '-v'])
         self.wait_until(self.broker_ready, 'MQTT broker startup')
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='e2e-controller')
         ready = threading.Event()
