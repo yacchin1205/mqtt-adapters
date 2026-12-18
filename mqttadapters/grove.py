@@ -4,13 +4,12 @@
 import threading
 import time
 import sys
-import grovepi
-import paho.mqtt.client as mqtt
 import logging
 import logging.config
 import json
 from argparse import ArgumentParser
-from common import *
+from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
+                     create_mqtt_client, get_log_level)
 from socket import gethostname
 
 DEFAULT_TOPIC_BASE = 'grovepi/'
@@ -26,9 +25,9 @@ DEFAULT_ULTRASONIC_SENSOR = 4
 
 def get_topic(name):
     if '.' in name:
-        return topic_base + name[:name.index('.')].encode('utf8')
+        return topic_base + name[:name.index('.')]
     else:
-        return topic_base + name.encode('utf8')
+        return topic_base + name
 
 
 class GrovePiHost(threading.Thread):
@@ -43,8 +42,10 @@ class GrovePiHost(threading.Thread):
         self.lastValue = None
         self.lastTime = None
 
-    def on_connect(self, client, userdata, flags, rc):
-        logger.info('Connected rc=%d' % rc)
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        logger.info('MQTT connection: %s', reason_code)
+        if reason_code.is_failure:
+            return
         if not self.started:
             self.started = True
             self.start()
@@ -87,9 +88,9 @@ class Sensors(object):
     def __init__(self, sensors):
         self.sensors = sensors
 
-    def on_connect(self, client, userdata, flags, rc):
+    def on_connect(self, client, userdata, flags, reason_code, properties):
         for s in self.sensors:
-            s.on_connect(client, userdata, flags, rc)
+            s.on_connect(client, userdata, flags, reason_code, properties)
 
     def close(self):
         for s in self.sensors:
@@ -167,16 +168,21 @@ def main():
                         help='Port number of Ultrasonic Sensor(default: {})'
                              .format(DEFAULT_ULTRASONIC_SENSOR))
 
+    parser.add_argument('--device-name', default=gethostname(),
+                        help='device name used in MQTT topics')
     args = parser.parse_args()
+
+    global grovepi
+    import grovepi
 
     global topic_base
     topic_base = args.topic
 
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 
-    mqtt_client = mqtt.Client()
-    light = LightSensor(gethostname(), mqtt_client, light=int(args.light))
-    ultrasonic = UltrasonicSensor(gethostname(), mqtt_client,
+    mqtt_client = create_mqtt_client(args)
+    light = LightSensor(args.device_name, mqtt_client, light=int(args.light))
+    ultrasonic = UltrasonicSensor(args.device_name, mqtt_client,
                                   ultrasonic=int(args.ultrasonic))
     host = Sensors([light, ultrasonic])
     mqtt_client.on_connect = host.on_connect

@@ -3,14 +3,15 @@
 from setuptools import setup
 
 setup(name='MQTTAdapter',
-      version='0.2.0',
+      version='0.3.0',
       description='MQTT Adapters for Smart home devices',
       author='Satoshi Yazawa',
       author_email='yazawa@yzwlab.net',
       url='https://github.com/yacchin1205/mqtt-adapters',
       packages=['mqttadapters'],
-      install_requires=['paho-mqtt', 'zeroconf', 'ipaddress', 'requests',
-                        'phue', 'py-applescript'],
+      python_requires='>=3.9',
+      install_requires=['paho-mqtt>=2.0,<3', 'zeroconf>=0.131', 'requests',
+                        'phue', 'py-applescript; sys_platform == "darwin"'],
       entry_points={'console_scripts':
                     ['mqtt-irkit=mqttadapters.irkit:main',
                      'mqtt-hue=mqttadapters.hue:main',

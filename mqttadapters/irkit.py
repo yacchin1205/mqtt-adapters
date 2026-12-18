@@ -1,19 +1,19 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-from zeroconf import ServiceBrowser, Zeroconf
+from zeroconf import IPVersion, ServiceBrowser, Zeroconf
 import threading
 import time
 import ipaddress
 import subprocess
 import sys
 import requests
-import paho.mqtt.client as mqtt
 import logging
 import logging.config
 import json
 from argparse import ArgumentParser
-from common import *
+from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
+                     create_mqtt_client, get_log_level)
 
 SERVICE_TYPE = '_irkit._tcp.local.'
 DEFAULT_TOPIC_BASE = 'irkit/'
@@ -26,9 +26,9 @@ logger = logging.getLogger()
 
 def get_topic(name):
     if '.' in name:
-        return topic_base + name[:name.index('.')].encode('utf8')
+        return topic_base + name[:name.index('.')]
     else:
-        return topic_base + name.encode('utf8')
+        return topic_base + name
 
 
 def get_messages_topic(name):
@@ -41,10 +41,9 @@ def get_error_topic():
 
 class HostListener(object):
 
-    hosts = {}
-    removed = []
-
     def __init__(self, mqtt_client):
+        self.hosts = {}
+        self.removed = []
         self.mqtt_client = mqtt_client
         self.finished_lock = threading.Lock()
 
@@ -58,9 +57,10 @@ class HostListener(object):
         info = zeroconf.get_service_info(type, name)
         logger.info('Service %s added, service info: %s' % (name, info))
         self._refresh_hosts()
-        if info:
+        addresses = info.parsed_addresses(IPVersion.V4Only) if info else []
+        if addresses:
             if name not in self.hosts:
-                host = IRKitHost(name, info.address, info.port,
+                host = IRKitHost(name, addresses[0], info.port,
                                  self.mqtt_client)
                 host.on_finished = self.on_finished
                 self.hosts[name] = host
@@ -69,8 +69,13 @@ class HostListener(object):
             else:
                 self.hosts[name].activate()
 
-    def on_connect(self, client, userdata, flags, rc):
-        logger.info('Connected rc=%d' % rc)
+    def update_service(self, zeroconf, type, name):
+        self.add_service(zeroconf, type, name)
+
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        logger.info('MQTT connection: %s', reason_code)
+        if reason_code.is_failure:
+            return
         client.subscribe(topic_base + '+/messages')
 
     def on_message(self, client, userdata, msg):
@@ -109,9 +114,8 @@ class HostListener(object):
 
 class ReceivedQueue(object):
 
-    items = []
-
     def __init__(self, size):
+        self.items = []
         self.lock = threading.Lock()
         self.size = size
 
@@ -227,7 +231,7 @@ def main():
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 
     zeroconf = Zeroconf()
-    mqtt_client = mqtt.Client()
+    mqtt_client = create_mqtt_client(args)
     listener = HostListener(mqtt_client)
     mqtt_client.on_connect = listener.on_connect
     mqtt_client.on_message = listener.on_message

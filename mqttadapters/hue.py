@@ -1,21 +1,21 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 
-import ssdp
+from . import ssdp
 from xml.etree import ElementTree as ET
 import requests
-from urlparse import urlparse
+from urllib.parse import urlparse
 from phue import Bridge
 import threading
 import time
 import sys
 import logging
 import logging.config
-import paho.mqtt.client as mqtt
 from argparse import ArgumentParser
 import json
-import Queue
-from common import *
+import queue
+from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
+                     create_mqtt_client, get_log_level)
 
 DEFAULT_TOPIC_BASE = 'hue/'
 
@@ -26,7 +26,7 @@ logger = logging.getLogger()
 
 def get_topic(udn):
     assert(udn.startswith('uuid:'))
-    return topic_base + udn[5:].encode('utf8')
+    return topic_base + udn[5:]
 
 
 def get_light_topic(udn, light_id):
@@ -61,27 +61,28 @@ class DeviceInfo(object):
                .format(**self.__dict__)
 
     def get_ip(self):
-        o = urlparse(self.urlbase)
-        if ':' in o.netloc:
-            return o.netloc.split(':')[0]
-        else:
-            return o.netloc
+        address = urlparse(self.urlbase)
+        if address.port in (None, 80):
+            return address.hostname
+        return address.netloc
 
 
 class DeviceBrowser(threading.Thread):
 
-    devices = {}
-
-    def __init__(self, mqtt_client, interval=10.0):
+    def __init__(self, mqtt_client, interval=10.0, bridge_url=None):
+        self.devices = {}
         super(DeviceBrowser, self).__init__()
         self.mqtt_client = mqtt_client
         self.interval = interval
+        self.bridge_url = bridge_url
         self.lock = threading.Lock()
         self.in_service = True
         self.daemon = True
 
-    def on_connect(self, client, userdata, flags, rc):
-        logger.info('Connected rc=%d' % rc)
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        logger.info('MQTT connection: %s', reason_code)
+        if reason_code.is_failure:
+            return
         client.subscribe(topic_base + '+/light/+/status')
 
     def on_message(self, client, userdata, msg):
@@ -90,8 +91,8 @@ class DeviceBrowser(threading.Thread):
             topic = msg.topic[len(topic_base):].split('/')
             status = json.loads(msg.payload)
             light_id = topic[2]
-            for dev in self.devices.values():
-                if msg.topic.startswith(dev['topic']):
+            for dev in list(self.devices.values()):
+                if msg.topic.startswith(dev['topic'] + '/light/'):
                     dev['bridge'].change(light_id, status)
         except (ValueError):
             logger.error('Unexpected error: %s' % sys.exc_info()[0])
@@ -114,7 +115,7 @@ class DeviceBrowser(threading.Thread):
                 else:
                     self.devices[dev.udn]['remove'] = 0
             for dev in self.devices.values():
-                found = filter(lambda x: x.udn == dev['device'].udn, devices)
+                found = any(x.udn == dev['device'].udn for x in devices)
                 if not found:
                     dev['remove'] += 1
                     logger.debug('Not found: %s (count=%d)'
@@ -154,15 +155,18 @@ class DeviceBrowser(threading.Thread):
             return self.in_service
 
     def _discover_hue(self):
-        responses = ssdp.discover('ssdp:discover')
-        urn_device = 'urn:schemas-upnp-org:device:basic:1'
-        targets = filter(lambda x: x.st == urn_device,
-                         responses)
+        if self.bridge_url:
+            locations = [self.bridge_url]
+        else:
+            responses = ssdp.discover('ssdp:discover')
+            urn_device = 'urn:schemas-upnp-org:device:basic:1'
+            locations = [response.location for response in responses
+                         if response.st == urn_device]
         devices = []
-        for target in targets:
-            resp = requests.get(target.location)
+        for location in locations:
+            resp = requests.get(location, timeout=5)
             dev = DeviceInfo(resp.content)
-            if dev.model_name.startswith('Philips hue bridge'):
+            if dev.model_name and dev.model_name.startswith('Philips hue bridge'):
                 devices.append(dev)
         return devices
 
@@ -174,7 +178,7 @@ class HueBridge(threading.Thread):
         self.mqtt_client = mqtt_client
         self.device = device
         self.interval = interval
-        self.actions = Queue.Queue()
+        self.actions = queue.Queue()
         self.lock = threading.Lock()
         self.in_service = True
 
@@ -189,7 +193,7 @@ class HueBridge(threading.Thread):
     def run(self):
         b = Bridge(self.device.get_ip())
         b.connect()
-        logger.info('Bridge state: %s' % str(b.get_api()))
+        logger.info('Connected to Hue bridge')
         lights = {}
         next_action = None
         while(self._in_service()):
@@ -204,7 +208,7 @@ class HueBridge(threading.Thread):
                         lights[light_id]['last_status'] = {}
                     last_status = lights[light_id]['last_status']
                     light = lights[light_id]['device']
-                    if next_status['on']:
+                    if next_status.get('on'):
                         last_status['on'] = next_status['on']
                         light.on = next_status['on']
                     if 'hue' in next_status:
@@ -217,7 +221,7 @@ class HueBridge(threading.Thread):
                         last_status['brightness'] = next_status['brightness']
                         light.brightness = next_status['brightness']
                     if 'on' in next_status and \
-                       last_status['on'] != next_status['on']:
+                       last_status.get('on') != next_status['on']:
                         last_status['on'] = next_status['on']
                         light.on = next_status['on']
                 else:
@@ -271,7 +275,7 @@ class HueBridge(threading.Thread):
             logger.debug('Retrieving finished')
             try:
                 next_action = self.actions.get(True, self.interval)
-            except Queue.Empty:
+            except queue.Empty:
                 next_action = None
 
     def _in_service(self):
@@ -283,6 +287,7 @@ def main():
     desc = '%s [Args] [Options]\nDetailed options -h or --help' % __file__
     parser = ArgumentParser(description=desc)
     add_mqtt_arguments(parser, topic_default=DEFAULT_TOPIC_BASE)
+    parser.add_argument('--bridge-url', help='Hue bridge description URL; defaults to SSDP discovery')
 
     args = parser.parse_args()
 
@@ -291,8 +296,8 @@ def main():
 
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 
-    mqtt_client = mqtt.Client()
-    browser = DeviceBrowser(mqtt_client)
+    mqtt_client = create_mqtt_client(args)
+    browser = DeviceBrowser(mqtt_client, bridge_url=args.bridge_url)
     mqtt_client.on_connect = browser.on_connect
     mqtt_client.on_message = browser.on_message
     connect_mqtt(args, mqtt_client)

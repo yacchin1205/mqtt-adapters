@@ -1,6 +1,5 @@
-paho-mqtt
-zeroconf
-ipaddress
+paho-mqtt>=2.0,<3
+zeroconf>=0.131
 requests
 phue
-py-applescript
+py-applescript; sys_platform == "darwin"
