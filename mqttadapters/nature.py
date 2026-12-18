@@ -97,14 +97,17 @@ def nature_on_message(client, userdata, msg):
 
 
 def main():
+    global topic_base, NATURE_API_URL
     desc = '%s [Args] [Options]\nDetailed options -h or --help' % __file__
     parser = ArgumentParser(description=desc)
     add_mqtt_arguments(parser, topic_default=DEFAULT_TOPIC_BASE)
+    parser.add_argument('--api-url', default=NATURE_API_URL,
+                        help='Nature API base URL')
 
     args = parser.parse_args()
 
-    global topic_base
     topic_base = args.topic
+    NATURE_API_URL = args.api_url.rstrip('/')
 
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 

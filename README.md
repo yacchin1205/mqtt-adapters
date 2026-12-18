@@ -78,3 +78,24 @@ and the AppleScript dependency.
 ## Development
 
 Run the unit tests with `python -m unittest discover -s tests`.
+
+
+### End-to-end tests
+
+The E2E suite starts a dedicated Mosquitto broker on loopback, real adapter
+processes and two HTTP services (`FakeRemo` and `FakeHue`). It exercises MQTT
+commands, device state changes, Unicode appliance names and API error reporting
+without real devices, cloud credentials or an AWS account.
+
+Install Mosquitto (for example, `sudo apt install mosquitto` on Debian), then run:
+
+```sh
+python -m pip install .
+python -m unittest discover -s tests/e2e -v
+```
+
+The adapters support `mqtt-nature --api-url http://127.0.0.1:PORT` and
+`mqtt-hue --bridge-url http://127.0.0.1:PORT/description.xml` for explicit device
+API endpoints. The default Nature API URL and Hue SSDP discovery are retained.
+The E2E suite uses the explicit Hue description URL to avoid depending on
+multicast availability; SSDP response parsing is covered by the unit suite.
