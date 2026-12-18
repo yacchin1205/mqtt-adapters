@@ -5,12 +5,12 @@ import os
 import time
 import sys
 import requests
-import paho.mqtt.client as mqtt
 import logging
 import logging.config
 import json
 from argparse import ArgumentParser
-from common import *
+from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
+                     create_mqtt_client, get_log_level)
 
 DEFAULT_TOPIC_BASE = 'nature/'
 
@@ -41,11 +41,12 @@ class NatureAppliance:
                 command['button'],
             ),
             headers=_nature_request_headers(),
+            timeout=10,
         )
         res.raise_for_status()
 
 def get_topic(name):
-    return topic_base + name.encode('utf8')
+    return topic_base + name
 
 def _nature_request_headers():
     token = os.environ['NATURE_TOKEN']
@@ -58,6 +59,7 @@ def get_nature_appliances():
     res = requests.get(
         '{}/1/appliances'.format(NATURE_API_URL),
         headers=_nature_request_headers(),
+        timeout=10,
     )
     res.raise_for_status()
     return [NatureAppliance(a) for a in res.json()]
@@ -65,8 +67,10 @@ def get_nature_appliances():
 def get_error_topic():
     return topic_base + 'error'
 
-def nature_on_connect(client, userdata, flags, rc):
-    logger.info('Connected rc=%d' % rc)
+def nature_on_connect(client, userdata, flags, reason_code, properties):
+    logger.info('MQTT connection: %s', reason_code)
+    if reason_code.is_failure:
+        return
     client.subscribe(topic_base + '+/light')
 
 def nature_on_message(client, userdata, msg):
@@ -80,12 +84,13 @@ def nature_on_message(client, userdata, msg):
         appliances = get_nature_appliances()
         if to == 'all':
             for host in appliances:
-                host.post(command)
+                if host.get_light_topic() is not None:
+                    host.post(command)
         else:
             for host in appliances:
-                if host.get_light_topic() == msg.topic.encode('utf8'):
+                if host.get_light_topic() == msg.topic:
                     host.post(command)
-    except (ValueError, IOError):
+    except (ValueError, IOError, AssertionError, KeyError, TypeError):
         logger.error('Unexpected error: %s' % sys.exc_info()[0])
         errorinfo = {'message': 'Error occurred: %s' % sys.exc_info()[0]}
         client.publish(get_error_topic(), payload=json.dumps(errorinfo))
@@ -105,7 +110,7 @@ def main():
 
     assert 'NATURE_TOKEN' in os.environ
 
-    mqtt_client = mqtt.Client()
+    mqtt_client = create_mqtt_client(args)
     mqtt_client.on_connect = nature_on_connect
     mqtt_client.on_message = nature_on_message
     connect_mqtt(args, mqtt_client)

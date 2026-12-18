@@ -3,12 +3,11 @@
 
 import logging
 import threading
-import paho.mqtt.client as mqtt
 from argparse import ArgumentParser
-import applescript
 import time
-from common import *
-import Queue
+from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
+                     create_mqtt_client, get_log_level)
+import queue
 import json
 import sys
 
@@ -18,7 +17,7 @@ topic_base = DEFAULT_TOPIC_BASE
 logger = logging.getLogger()
 
 
-script = applescript.AppleScript('''
+SCRIPT_SOURCE = '''
 on current_state()
     tell application "iTunes"
         try
@@ -100,7 +99,7 @@ on search_for_artist(artist_name)
         return infos
     end tell
 end search_for_artist
-''')
+'''
 
 
 class LibraryBrowser(threading.Thread):
@@ -110,13 +109,15 @@ class LibraryBrowser(threading.Thread):
         self.mqtt_client = mqtt_client
         self.itunes_id = itunes_id
         self.interval = interval
-        self.actions = Queue.Queue()
+        self.actions = queue.Queue()
         self.lock = threading.Lock()
         self.in_service = True
         self.daemon = True
 
-    def on_connect(self, client, userdata, flags, rc):
-        logger.info('Connected rc=%d' % rc)
+    def on_connect(self, client, userdata, flags, reason_code, properties):
+        logger.info('MQTT connection: %s', reason_code)
+        if reason_code.is_failure:
+            return
         client.subscribe(self._get_topic('current'))
 
     def on_message(self, client, userdata, msg):
@@ -171,7 +172,7 @@ class LibraryBrowser(threading.Thread):
                     logger.error('Unexpected error: %s' % sys.exc_info()[0])
                 try:
                     next_action = self.actions.get(True, self.interval)
-                except Queue.Empty:
+                except queue.Empty:
                     next_action = None
         finally:
             self._on_removed()
@@ -210,15 +211,15 @@ class LibraryBrowser(threading.Thread):
         else:
             raise ValueError('Insufficient parameters: {}'.format(track_info))
         if 'track_album' in track_info:
-            results = filter(lambda i: track_info['track_album'] in i['track_album'], results)
+            results = [i for i in results if track_info['track_album'] in i['track_album']]
         if 'track_artist' in track_info:
-            results = filter(lambda i: track_info['track_artist'] in i['track_artist'], results)
+            results = [i for i in results if track_info['track_artist'] in i['track_artist']]
         if 'track_name' in track_info:
-            results = filter(lambda i: track_info['track_name'] in i['track_name'], results)
+            results = [i for i in results if track_info['track_name'] in i['track_name']]
         logger.info('Search result: {}'.format(results))
         self.mqtt_client.publish(self._get_topic('candidates'), payload=json.dumps(results))
         if len(results) == 1:
-            self.actions.put(dict(results[0].items() + [('state', 'playing')]))
+            self.actions.put(dict(results[0], state='playing'))
 
 
 def main():
@@ -230,12 +231,16 @@ def main():
 
     args = parser.parse_args()
 
+    import applescript
+    global script
+    script = applescript.AppleScript(SCRIPT_SOURCE)
+
     global topic_base
     topic_base = args.topic
 
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 
-    mqtt_client = mqtt.Client()
+    mqtt_client = create_mqtt_client(args)
     browser = LibraryBrowser(args.itunes_id, mqtt_client)
     mqtt_client.on_connect = browser.on_connect
     mqtt_client.on_message = browser.on_message

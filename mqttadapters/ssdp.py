@@ -13,15 +13,15 @@
 #   limitations under the License.
 
 import socket
-import httplib
-import StringIO
+from http.client import HTTPResponse
+from io import BytesIO
 
 class SSDPResponse(object):
-    class _FakeSocket(StringIO.StringIO):
+    class _FakeSocket(BytesIO):
         def makefile(self, *args, **kw):
             return self
     def __init__(self, response):
-        r = httplib.HTTPResponse(self._FakeSocket(response))
+        r = HTTPResponse(self._FakeSocket(response))
         r.begin()
         self.location = r.getheader("location")
         self.usn = r.getheader("usn")
@@ -37,19 +37,22 @@ def discover(service, timeout=2, retries=1):
         'HOST: {0}:{1}',
         'MAN: "ssdp:discover"',
         'ST: {st}','MX: 3','',''])
-    socket.setdefaulttimeout(timeout)
     responses = {}
     for _ in range(retries):
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        sock.sendto(message.format(*group, st=service), group)
-        while True:
-            try:
-                response = SSDPResponse(sock.recv(1024))
-                responses[response.location] = response
-            except socket.timeout:
-                break
+        sock.settimeout(timeout)
+        sock.sendto(message.format(*group, st=service).encode('ascii'), group)
+        try:
+            while True:
+                try:
+                    response = SSDPResponse(sock.recv(65535))
+                    responses[response.location] = response
+                except socket.timeout:
+                    break
+        finally:
+            sock.close()
     return responses.values()
 
 # Example:

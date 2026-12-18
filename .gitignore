@@ -4,3 +4,10 @@ build/
 dist/
 .DS_Store
 .python-version
+.venv/
+__pycache__/
+.env
+*.key
+*.pem
+*.crt
+*.csr
