@@ -99,3 +99,47 @@ The adapters support `mqtt-nature --api-url http://127.0.0.1:PORT` and
 API endpoints. The default Nature API URL and Hue SSDP discovery are retained.
 The E2E suite uses the explicit Hue description URL to avoid depending on
 multicast availability; SSDP response parsing is covered by the unit suite.
+
+## Optional opeco.link integration
+
+Hue and Nature Remo can share one [opeco-link](https://github.com/yacchin1205/opeco-link)
+session. `mqtt-opeco` owns the session and receives all responses, while the
+adapters send device events over a private Unix socket. The adapters continue
+to control devices when the local notification service is unavailable.
+
+Install an `opeco` binary with MCP and shared-session support (ARM64 on a
+64-bit Raspberry Pi), and run the following as the same Unix user as the
+adapters. Create a private directory for persistent opeco session state:
+
+```sh
+install -d -m 700 "$HOME/.local/state/mqtt-adapters/opeco" "$HOME/.local/state/mqtt-adapters/ipc"
+install -d -m 700 "$HOME/.opeco"
+```
+
+Set `session_dir` in `~/.opeco/config.json` to the absolute path of the `opeco`
+directory created above, preserving other existing settings. Use a dedicated
+service user if other applications already use a shared opeco session.
+Session state contains private credentials and should stay on that device.
+
+Start `mqtt-opeco` interactively to pair with a device. Open the one-time link
+shown in the private terminal, finish pairing, then stop it with Ctrl-C.
+
+```sh
+mqtt-opeco --socket "$HOME/.local/state/mqtt-adapters/ipc/opeco.sock" --pair
+```
+
+For normal operation, run `mqtt-opeco` with the same socket path and without
+`--pair` (for example under Supervisor). Set this environment variable for both
+`mqtt-hue` and `mqtt-nature` before starting them:
+
+```sh
+export MQTT_OPECO_SOCKET="$HOME/.local/state/mqtt-adapters/ipc/opeco.sock"
+```
+
+Startup and successful light commands update the session status. If Hue requires
+registration, an actionable request prompts the user to press the bridge's link
+button. Selecting `対応した` retries the failed bridge connection, and
+`キャンセル` stops that attempt until the Hue adapter is restarted. A successful
+connection closes the outstanding request. Without `MQTT_OPECO_SOCKET`, the
+usual manual restart workflow remains available. Session expiration and relay
+limits still apply; pair again when the session expires.

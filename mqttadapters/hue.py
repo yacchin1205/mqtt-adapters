@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 
 from . import ssdp
+from .opeco import Client
 from xml.etree import ElementTree as ET
 import requests
 from urllib.parse import urlparse
-from phue import Bridge
+from phue import Bridge, PhueRegistrationException
 import threading
 import time
 import sys
@@ -69,12 +70,13 @@ class DeviceInfo(object):
 
 class DeviceBrowser(threading.Thread):
 
-    def __init__(self, mqtt_client, interval=10.0, bridge_url=None):
+    def __init__(self, mqtt_client, interval=10.0, bridge_url=None, opeco=None):
         self.devices = {}
         super(DeviceBrowser, self).__init__()
         self.mqtt_client = mqtt_client
         self.interval = interval
         self.bridge_url = bridge_url
+        self.opeco = opeco or Client()
         self.lock = threading.Lock()
         self.in_service = True
         self.daemon = True
@@ -124,7 +126,7 @@ class DeviceBrowser(threading.Thread):
                         removed.append(dev['device'])
             for d in added:
                 self.on_added(d)
-                b = HueBridge(self.mqtt_client, d)
+                b = HueBridge(self.mqtt_client, d, opeco=self.opeco)
                 self.devices[d.udn] = {'remove': 0, 'device': d, 'bridge': b,
                                        'topic': get_topic(d.udn)}
                 b.start()
@@ -173,10 +175,11 @@ class DeviceBrowser(threading.Thread):
 
 class HueBridge(threading.Thread):
 
-    def __init__(self, mqtt_client, device, interval=1.0):
+    def __init__(self, mqtt_client, device, interval=1.0, opeco=None):
         super(HueBridge, self).__init__()
         self.mqtt_client = mqtt_client
         self.device = device
+        self.opeco = opeco or Client()
         self.interval = interval
         self.actions = queue.Queue()
         self.lock = threading.Lock()
@@ -191,8 +194,20 @@ class HueBridge(threading.Thread):
         self.actions.put({'id': light_id, 'status': status})
 
     def run(self):
-        b = Bridge(self.device.get_ip())
-        b.connect()
+        while self._in_service():
+            try:
+                b = Bridge(self.device.get_ip())
+                b.connect()
+                break
+            except PhueRegistrationException:
+                logger.warning('Press the Hue Bridge link button and retry')
+                self.opeco.status(f'Hue Bridge 操作待ち: {self.device.udn}')
+                if not self.opeco.wait_registration(self.device.udn, self._in_service):
+                    return
+        else:
+            return
+        self.opeco.clear(self.device.udn)
+        self.opeco.status(f'Hue Bridge 接続成功: {self.device.udn}')
         logger.info('Connected to Hue bridge')
         lights = {}
         next_action = None
@@ -224,6 +239,7 @@ class HueBridge(threading.Thread):
                        last_status.get('on') != next_status['on']:
                         last_status['on'] = next_status['on']
                         light.on = next_status['on']
+                    self.opeco.status(f'Hue {light.name}: {next_status}')
                 else:
                     logger.info('Ignored: %s, %s' % (light_id, next_status))
             logger.debug('Retrieving status of lights...')
@@ -297,11 +313,13 @@ def main():
     logging.basicConfig(level=get_log_level(args), format=LOG_FORMAT)
 
     mqtt_client = create_mqtt_client(args)
-    browser = DeviceBrowser(mqtt_client, bridge_url=args.bridge_url)
+    opeco = Client()
+    browser = DeviceBrowser(mqtt_client, bridge_url=args.bridge_url, opeco=opeco)
     mqtt_client.on_connect = browser.on_connect
     mqtt_client.on_message = browser.on_message
     connect_mqtt(args, mqtt_client)
 
+    opeco.status('Hue サービス起動')
     browser.start()
 
     try:

@@ -96,6 +96,17 @@ class FakeRemo(FakeHTTPService):
 
 
 class HueHandler(APIHandler):
+    def do_POST(self):
+        if self.path != '/api':
+            self.send_json({'error': 'not found'}, 404)
+            return
+        self.read_json()
+        with self.service.lock:
+            if self.service.link_pressed:
+                self.send_json([{'success': {'username': self.service.username}}])
+            else:
+                self.send_json([{'error': {'type': 101, 'description': 'link button not pressed'}}])
+
     def do_GET(self):
         if self.path == '/description.xml':
             xml = f'''<?xml version="1.0"?>
@@ -142,6 +153,7 @@ class FakeHue(FakeHTTPService):
     device_id = 'fake-hue-bridge'
 
     def __init__(self):
+        self.link_pressed = False
         self.lights = {
             '1': {'name': 'Fake light', 'state': {'on': False, 'hue': 1000, 'sat': 100, 'bri': 120}},
             '2': {'name': 'Other light', 'state': {'on': False, 'hue': 2000, 'sat': 100, 'bri': 120}},
