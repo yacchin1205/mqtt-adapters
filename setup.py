@@ -17,5 +17,6 @@ setup(name='MQTTAdapter',
                      'mqtt-hue=mqttadapters.hue:main',
                      'mqtt-itunes=mqttadapters.itunes:main',
                      'mqtt-grovepi=mqttadapters.grove:main',
-                     'mqtt-nature=mqttadapters.nature:main']},
+                     'mqtt-nature=mqttadapters.nature:main',
+                     'mqtt-opeco=mqttadapters.opeco:main']},
       )

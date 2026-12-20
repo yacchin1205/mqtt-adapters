@@ -9,6 +9,7 @@ import logging
 import logging.config
 import json
 from argparse import ArgumentParser
+from .opeco import Client
 from .common import (LOG_FORMAT, add_mqtt_arguments, connect_mqtt,
                      create_mqtt_client, get_log_level)
 
@@ -73,7 +74,7 @@ def nature_on_connect(client, userdata, flags, reason_code, properties):
         return
     client.subscribe(topic_base + '+/light')
 
-def nature_on_message(client, userdata, msg):
+def nature_on_message(client, userdata, msg, opeco=None):
     try:
         logger.info('Received: %s, %s' % (msg.topic, msg.payload))
         command = json.loads(msg.payload)
@@ -82,18 +83,18 @@ def nature_on_message(client, userdata, msg):
         assert(topic_sub.endswith('/light'))
         to = topic_sub[:-len('/light')]
         appliances = get_nature_appliances()
-        if to == 'all':
-            for host in appliances:
-                if host.get_light_topic() is not None:
-                    host.post(command)
-        else:
-            for host in appliances:
-                if host.get_light_topic() == msg.topic:
-                    host.post(command)
+        for host in appliances:
+            light_topic = host.get_light_topic()
+            if light_topic is not None and (to == 'all' or light_topic == msg.topic):
+                host.post(command)
+                if opeco is not None:
+                    opeco.status(f"Nature Remo {host.appliance['nickname']}: {command['button']}")
     except (ValueError, IOError, AssertionError, KeyError, TypeError):
         logger.error('Unexpected error: %s' % sys.exc_info()[0])
         errorinfo = {'message': 'Error occurred: %s' % sys.exc_info()[0]}
         client.publish(get_error_topic(), payload=json.dumps(errorinfo))
+        if opeco is not None:
+            opeco.status('Nature Remo 制御エラー')
 
 
 def main():
@@ -115,8 +116,14 @@ def main():
 
     mqtt_client = create_mqtt_client(args)
     mqtt_client.on_connect = nature_on_connect
-    mqtt_client.on_message = nature_on_message
+    opeco = Client()
+
+    def on_message(client, userdata, msg):
+        nature_on_message(client, userdata, msg, opeco=opeco)
+
+    mqtt_client.on_message = on_message
     connect_mqtt(args, mqtt_client)
+    opeco.status('Nature Remo サービス起動')
     try:
         mqtt_client.loop_forever()
     except KeyboardInterrupt:
